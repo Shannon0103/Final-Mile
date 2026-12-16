@@ -31,7 +31,7 @@ function loadPeer() {
 // events: status(text, extra), connected(role), message(object), closed(reason)
 export function createOnline(events) {
   let peer = null, conn = null, role = null, code = null;
-  let lastHeard = 0, beat = 0, attempt = 0;
+  let lastHeard = 0, beat = 0, attempt = 0, oneWay = 0.05, samples = [];
 
   function reset() {
     attempt += 1;
@@ -40,6 +40,8 @@ export function createOnline(events) {
     try { conn?.close(); } catch { /* already gone */ }
     try { peer?.destroy(); } catch { /* already gone */ }
     peer = conn = role = code = null;
+    samples = [];
+    oneWay = 0.05;
   }
 
   function make(id) {
@@ -57,8 +59,10 @@ export function createOnline(events) {
     const opened = () => {
       lastHeard = performance.now();
       clearInterval(beat);
+      // A few quick pings first, so the one-way delay is known before the race starts.
+      for (const ms of [0, 150, 300, 450]) setTimeout(() => { if (mine === attempt && conn?.open) conn.send({ t: 'ping', ts: performance.now() }); }, ms);
       beat = setInterval(() => {
-        if (conn?.open) conn.send({ t: 'ping' });
+        if (conn?.open) conn.send({ t: 'ping', ts: performance.now() });
         if (performance.now() - lastHeard > SILENCE) {
           const why = 'silent';
           reset();
@@ -71,7 +75,17 @@ export function createOnline(events) {
     else c.on('open', opened);
     c.on('data', data => {
       lastHeard = performance.now();
-      if (data && typeof data === 'object' && data.t !== 'ping') events.message(data);
+      if (!data || typeof data !== 'object') return;
+      if (data.t === 'ping') {
+        if (Number.isFinite(data.ts)) c.send({ t: 'pong', ts: data.ts });
+      } else if (data.t === 'pong') {
+        // Half the round trip, using the best of the last few so one slow packet does not skew it.
+        const rtt = performance.now() - data.ts;
+        if (Number.isFinite(rtt) && rtt >= 0 && rtt < 5000) {
+          samples = [...samples.slice(-5), rtt];
+          oneWay = Math.min(...samples) / 2000;
+        }
+      } else events.message(data);
     });
     c.on('close', () => {
       if (conn !== c) return;
@@ -118,6 +132,8 @@ export function createOnline(events) {
     get code() { return code; },
     get connected() { return !!conn?.open; },
     get role() { return role; },
+    // Seconds a message takes to cross, one way.
+    get latency() { return oneWay; },
 
     // Opens a room and gives out its code.
     async host() {

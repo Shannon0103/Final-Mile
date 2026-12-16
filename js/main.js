@@ -397,7 +397,8 @@ function placeGhost(dt) {
   const link = them.link;
   let d = them.run.dist;
   if (link && !them.run.over) {
-    d = link.d + R.speedAt(link.d) * Math.min((performance.now() - link.at) / 1000, 0.8);
+    // The sample left the rival one trip ago, so they are further on than it says.
+    d = link.d + R.speedAt(link.d) * Math.min((performance.now() - link.at) / 1000 + Math.min(net.latency, 0.4), 0.8);
     them.gx = them.gx === undefined ? link.x : them.gx + (link.x - them.gx) * Math.min(1, dt * 12);
     g.x = them.gx;
     g.y = link.y;
@@ -446,8 +447,13 @@ function updateOnline(dt) {
       net.send({ t: 'ready' });
     }
     if (net.role === 'host' && vs.meReady && vs.theyReady) {
-      net.send({ t: 'go' });
-      beginCountdown();
+      // The guest hears "go" one trip later, so the host holds back by that long and both countdowns start together.
+      if (vs.goAt === undefined) {
+        vs.goAt = performance.now() + Math.min(net.latency, 0.5) * 1000;
+        net.send({ t: 'go' });
+      }
+      if (performance.now() >= vs.goAt) beginCountdown();
+      else ui.versusNote('Starting…');
     } else if (vs.waited > 25) {
       finishOnline('left', 'silent');
     } else {
@@ -1081,7 +1087,16 @@ function frame(now) {
   const elapsed = (now - previous) / 1000;
   previous = now;
   if (elapsed > 0) fps += (1 / elapsed - fps) * 0.05;
-  if (!frozen) update(Math.min(elapsed, 0.05));
+  if (!frozen) {
+    // Online, the clock is the real clock: a slow frame must not leave one player behind while the other keeps pace,
+    // or their rival looks like it has pulled ahead. A long frame is played out in small steps (up to half a second).
+    let left = Math.min(elapsed, vs?.mode === 'online' ? 0.5 : 0.05);
+    while (left > 1e-6) {
+      const step = Math.min(left, 0.05);
+      update(step);
+      left -= step;
+    }
+  }
   render();
   requestAnimationFrame(frame);
 }
