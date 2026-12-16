@@ -64,8 +64,8 @@ const ui = createUI({
     if (state === 'play') pause();
     else if (state === 'pause') resume();
   },
-  jump() { if (state === 'play') jump(); },
-  fire() { if (state === 'play') shoot(); },
+  jump() { if (state === 'play') (vs ? vsJump(vs.players[0]) : jump()); },
+  fire() { if (state === 'play') (vs ? vsShoot(vs.players[0]) : shoot()); },
   quit() {
     if (vs) openTitle();
     else endRun();
@@ -364,6 +364,22 @@ function onNetMessage(m) {
       rival.run.hp = 0;
       rival.run.dist = Math.max(rival.run.dist, clampNum(m.d, 0, 1e6));
       break;
+    case 'hello':
+      // The rival's truck is shown with their upgrades, read as plain numbers and clamped.
+      if (rival && m.lv && typeof m.lv === 'object') {
+        const lv = R.defaultSave().levels;
+        for (const id of Object.keys(lv)) lv[id] = Math.round(clampNum(m.lv[id], 0, R.UPGRADES[id].costs.length));
+        truck2.reset(lv);
+        truck2.ghostly(false);
+        truck2.ghostly(true);
+      }
+      break;
+    case 'ready':
+      if (rival) vs.theyReady = true;
+      break;
+    case 'go':
+      if (rival && net?.role === 'guest' && vs.phase === 'wait') beginCountdown();
+      break;
     case 'again':
       if (rival) {
         vs.theyAgain = true;
@@ -410,8 +426,35 @@ function decideOnline(dt) {
   if (vs.verdictIn <= 0) finishOnline(vs.verdict);
 }
 
+// Both players have finished building the world: the countdown starts for both at once.
+function beginCountdown() {
+  vs.phase = 'count';
+  vs.t = 0;
+  ui.versusNote('');
+}
+
 function updateOnline(dt) {
   const [me, them] = vs.players;
+  if (vs.phase === 'wait') {
+    // Whoever loads first waits. Each side says "ready" once its own world has drawn a few frames, and the host calls the start.
+    vs.waited = (vs.waited ?? 0) + dt;
+    vs.frames = (vs.frames ?? 0) + 1;
+    world.update(dt, 0, me.run, me.truck, false);
+    placeGhost(dt);
+    if (vs.frames === 4) {
+      vs.meReady = true;
+      net.send({ t: 'ready' });
+    }
+    if (net.role === 'host' && vs.meReady && vs.theyReady) {
+      net.send({ t: 'go' });
+      beginCountdown();
+    } else if (vs.waited > 25) {
+      finishOnline('left', 'silent');
+    } else {
+      ui.versusNote(vs.meReady ? 'Waiting for your rival to load…' : 'Loading…');
+    }
+    return;
+  }
   vs.t += dt;
   if (vs.phase === 'count') {
     const left = 3.2 - vs.t;
@@ -505,16 +548,17 @@ function startVersus(mode, seed = 0) {
   audio.unlock();
   audio.sfx('click');
   const online = mode === 'online';
-  // Both trucks are the stock truck: nothing bought in the garage counts here, and nothing earned here is kept.
-  const stock = R.loadSave({ getItem: () => null });
-  stats = R.carStats(stock);
+  // The truck you have built up in the garage is the one you race. Nothing earned here is kept: no coins, no missions.
+  // Locally both trucks share it, so the race stays fair; online each player brings their own.
+  stats = R.carStats(save);
   const route = buildRoute(online ? seededRng(seed) : Math.random);
   world.reset(route);
   world.prefill();
   sky.setCause(route.cause);
   sky.snap(route.legs[0].look);
-  truck.reset(stock.levels);
-  truck2.reset(stock.levels);
+  truck.reset(save.levels);
+  // A rival online keeps stock looks until their own upgrades arrive in their hello.
+  truck2.reset(online ? R.defaultSave().levels : save.levels);
   truck2.ghostly(online);
   truck.x = online ? 0 : -1.9;
   truck2.x = online ? 0 : 1.9;
@@ -525,7 +569,7 @@ function startVersus(mode, seed = 0) {
   truck2.group.visible = true;
   const player = (t, name, pilot) => ({ truck: t, run: R.createRun(stats), name, pilot, cooldown: 0, latch: null, dead: false });
   vs = {
-    mode, phase: 'count', t: 0, over: 0,
+    mode, phase: online ? 'wait' : 'count', t: 0, over: 0,
     players: online ? [
       player(truck, 'YOU', null),
       { ...player(truck2, 'RIVAL', null), remote: true, run: { hp: 100, maxHp: 100, dist: 0, over: false, jumps: stats.jumps, ammo: stats.ammo, time: 0 } },
@@ -544,10 +588,11 @@ function startVersus(mode, seed = 0) {
   lastHp = run.hp;
   audio.music(true);
   ui.show(null);
-  ui.versusMode(true);
+  ui.versusMode(true, mode !== '2p');
   ui.versusNote('');
   ui.versusNames(vs.players[0].name, vs.players[1].name);
   ui.latch(null);
+  if (online) net?.send({ t: 'hello', lv: save.levels });
 }
 
 function vsJump(p) {

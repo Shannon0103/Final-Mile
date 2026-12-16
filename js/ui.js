@@ -125,8 +125,10 @@ export function createUI(actions) {
       if (on) set('latch-fill', `width:${Math.round(progress * 100)}%`, 'style');
     },
     // Versus mode: two hull bars and a shared odometer in place of the usual panel.
-    versusMode(on) {
+    // solo: one person at the keyboard (online or against the computer), who gets the usual jump and fire buttons.
+    versusMode(on, solo = false) {
       document.body.classList.toggle('versus', on);
+      document.body.classList.toggle('versus-solo', on && solo);
       $('vs-hud').hidden = !on;
       if (!on) $('vs-count').textContent = '';
     },
@@ -160,7 +162,13 @@ export function createUI(actions) {
       players.forEach((p, i) => {
         const share = Math.max(0, p.run.hp / p.run.maxHp);
         set('vs-hp-' + i, `width:${Math.round(share * 100)}%`, 'style');
-        set('vs-info-' + i, p.run.over ? `WRECKED · ${Math.floor(p.run.dist)} m` : `Jumps ${p.run.jumps} · Shells ${p.run.ammo}`);
+        const mine = i === 0 && document.body.classList.contains('versus-solo');
+        // Your own jumps and shells sit on the round buttons; the text line only says when you are wrecked.
+        set('vs-info-' + i, p.run.over ? `WRECKED · ${Math.floor(p.run.dist)} m` : mine ? '' : `Jumps ${p.run.jumps} · Shells ${p.run.ammo}`);
+        if (mine) {
+          set('hud-jumps', String(p.run.jumps));
+          set('hud-ammo', String(p.run.ammo));
+        }
         if (p.latch !== undefined) {
           const on = p.latch !== null;
           if (cache['vsl' + i] !== on) {

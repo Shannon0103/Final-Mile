@@ -266,7 +266,9 @@ body.trailer #game { position: fixed !important; left: -4000px !important; top: 
 }
 
 /* Versus mode */
-body.versus #hud { display: none; }
+/* Two players on one keyboard have no on-screen buttons. Everyone else keeps the usual jump and fire buttons and counters. */
+body.versus:not(.versus-solo) #hud { display: none; }
+body.versus-solo #hud > :not(.control) { display: none; }
 #vs-hud { position: fixed; top: 12px; left: 12px; right: 12px; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; pointer-events: none; font-family: "Oswald", sans-serif; color: #f2e6d4; z-index: 5; }
 #vs-hud[hidden] { display: none; }
 .vs-side { flex: 1; max-width: 330px; padding: 8px 12px; background: rgba(12, 14, 16, 0.72); border: 2px solid #5b5348; border-radius: 6px; display: flex; flex-direction: column; gap: 4px; }
