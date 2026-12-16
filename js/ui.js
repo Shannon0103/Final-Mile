@@ -2,13 +2,29 @@
 import * as R from './rules.js';
 
 const $ = id => document.getElementById(id);
-const SCREENS = ['title', 'pause', 'summary', 'garage', 'missions', 'versus', 'vsresult'];
+const SCREENS = ['title', 'pause', 'summary', 'garage', 'missions', 'versus', 'vsresult', 'savedata', 'settings'];
 // Upgrades whose levels read better in words than in numbers.
 const WORDS = {
   lights: ['headlights only', 'roof light bar', 'long-range spots'],
   seal: ['a wave is fatal', 'lose 75% hull', 'lose 45% hull'],
   turret: ['not fitted', 'fitted'],
 };
+
+const BAR_NAMES = { hull: 'Armor', ram: 'Bull bar', tyres: 'Handling', jumps: 'Jump', ammo: 'Ammo', lights: 'Lights', seal: 'Cab seal', turret: 'Turret' };
+const CARD_NAMES = { hull: 'Armor', ram: 'Bull bar', tyres: 'Tyres', jumps: 'Jump jets', ammo: 'Shells', lights: 'Light bar', seal: 'Sealed cab', turret: 'Turret' };
+// Simple line icons, drawn in the card's own colour.
+const ICONS = {
+  hull: '<path d="M16 3 L27 7 V15 C27 22 22 27 16 29 C10 27 5 22 5 15 V7 Z"/><path d="M16 8 V24"/>',
+  ram: '<path d="M3 12 H29"/><path d="M3 12 V20 M29 12 V20 M11 12 V22 M21 12 V22"/><path d="M3 20 H29"/>',
+  tyres: '<circle cx="16" cy="16" r="12"/><circle cx="16" cy="16" r="4"/><path d="M16 4 V12 M16 20 V28 M4 16 H12 M20 16 H28"/>',
+  jumps: '<path d="M7 15 L16 6 L25 15"/><path d="M7 24 L16 15 L25 24"/>',
+  ammo: '<circle cx="16" cy="16" r="9"/><circle cx="16" cy="16" r="2"/><path d="M16 3 V9 M16 23 V29 M3 16 H9 M23 16 H29"/>',
+  lights: '<circle cx="16" cy="17" r="6"/><path d="M16 3 V7 M5 7 L8 10 M27 7 L24 10 M3 17 H7 M25 17 H29"/>',
+  seal: '<path d="M5 25 V17 C5 10 10 6 16 6 C22 6 27 10 27 17 V25 Z"/><path d="M5 25 H27 M16 6 V25"/>',
+  turret: '<rect x="6" y="19" width="20" height="8" rx="1"/><path d="M12 19 V13 H20 V19 M20 15 H29"/>',
+};
+
+const TIP_DEFAULT = 'Hover an upgrade to see what it does. Click to buy it.';
 
 export function createUI(actions) {
   let toastTimer = 0;
@@ -43,7 +59,19 @@ export function createUI(actions) {
     }).join('');
   }
 
+  // The line above the upgrade cards describes whichever one is pointed at (or focused with the keyboard).
+  let tipFor = null;
+  const aim = e => {
+    const card = e.target.closest?.('.g-card');
+    if (!card) return;
+    tipFor = card.dataset.arg;
+    $('garage-tip').textContent = card.dataset.tip;
+  };
+  $('screen-garage').addEventListener('mouseover', aim);
+  $('screen-garage').addEventListener('focusin', aim);
+
   function show(name) {
+    if (name !== 'garage') tipFor = null;
     if (name) $('stage-card').classList.remove('show');
     for (const s of SCREENS) $('screen-' + s).hidden = s !== name;
     $('hud').hidden = !(name === null || name === 'pause');
@@ -102,9 +130,29 @@ export function createUI(actions) {
       $('vs-hud').hidden = !on;
       if (!on) $('vs-count').textContent = '';
     },
+    // The online part of the Versus screen: a code to share, or a search in progress, shown in place of the menu.
+    onlineView({ status = '', code = null, waiting = false, searching = false } = {}) {
+      const busy = waiting || searching;
+      $('vs-main').hidden = busy;
+      $('vs-back').hidden = busy;
+      $('ol-wait').hidden = !busy;
+      $('ol-copy').hidden = !code;
+      $('ol-big').hidden = !code;
+      $('ol-big').textContent = code ?? '';
+      $('ol-status').textContent = status;
+      show('versus');
+    },
+    onlineCode() {
+      return $('ol-code').value;
+    },
+    versusNote(text) {
+      const el = $('vs-note');
+      el.hidden = !text;
+      if (text && el.textContent !== text) el.textContent = text;
+    },
     versusMenu(level) {
       for (const b of $('vs-levels').children) b.classList.toggle('primary', b.dataset.arg === level);
-      show('versus');
+      this.onlineView({});
     },
     versusHud(players, dist, place) {
       set('vs-dist', Math.floor(dist).toString().padStart(5, '0'));
@@ -165,9 +213,21 @@ export function createUI(actions) {
       set('title-best', String(save.best));
       set('title-coins', String(save.coins));
       set('title-rank', String(save.rank + 1));
+      show('title');
+    },
+    settings(save) {
       set('mute-button', save.muted ? 'Sound: off (M)' : 'Sound: on (M)');
       set('quality-button', save.lowGraphics ? 'Graphics: low' : 'Graphics: high');
-      show('title');
+      show('settings');
+    },
+    saveData({ text, info, status = '' }) {
+      if (text !== undefined) $('save-text').value = text;
+      $('save-info').textContent = info ?? '';
+      $('save-status').textContent = status;
+      show('savedata');
+    },
+    saveText() {
+      return $('save-text').value;
     },
     missions(save) {
       $('missions-list').innerHTML = missionList(save, null);
@@ -190,22 +250,31 @@ export function createUI(actions) {
       show('summary');
     },
     garage(save) {
-      $('garage-coins').textContent = save.coins;
-      $('garage-items').innerHTML = Object.entries(R.UPGRADES).map(([id, up]) => {
+      set('garage-coins', String(save.coins));
+      const ids = Object.keys(R.UPGRADES);
+      // Car info: green is what the truck has now, the red track behind it is the most it could have.
+      $('garage-bars').innerHTML = ids.map(id => {
+        const up = R.UPGRADES[id];
+        const share = Math.round(((save.levels[id] + 1) / (up.costs.length + 1)) * 100);
+        return `<div class="g-bar"><span>${BAR_NAMES[id]}</span><div class="track"><i style="width:${share}%"></i></div></div>`;
+      }).join('');
+      $('garage-items').innerHTML = ids.map(id => {
+        const up = R.UPGRADES[id];
         const level = save.levels[id];
         const cost = R.upgradeCost(save, id);
-        const pips = up.costs.map((_, i) => `<i class="${i < level ? 'on' : ''}"></i>`).join('');
         const words = WORDS[id];
         const value = i => (words ? words[i] : `${up.values[i]}${up.unit.startsWith('%') ? '' : ' '}${up.unit}`);
-        const now = value(level);
-        const next = cost === null ? '' : ` → ${value(level + 1)}`;
-        const label = cost === null ? 'Max' : `${cost} coins`;
-        const disabled = cost === null || save.coins < cost ? 'disabled' : '';
-        return `<div class="item">
-          <div><h3>${up.name}</h3><p>${up.blurb}: ${now}${next}</p><div class="pips">${pips}</div></div>
-          <button data-action="buy" data-arg="${id}" ${disabled}>${label}</button>
-        </div>`;
+        const tip = `${up.name}. ${up.blurb}: ${value(level)}${cost === null ? ' (fully upgraded)' : ` → ${value(level + 1)}`}`;
+        const state = cost === null ? 'maxed' : save.coins < cost ? 'poor' : 'ready';
+        return `<button class="g-card ${state}" data-action="buy" data-arg="${id}" data-tip="${tip}" ${state === 'ready' ? '' : 'aria-disabled="true"'}>
+          <span class="g-lvl lcd">${level}/${up.costs.length}</span>
+          <svg viewBox="0 0 32 32" class="g-icon" aria-hidden="true">${ICONS[id]}</svg>
+          <span class="g-name">${CARD_NAMES[id]}</span>
+          <span class="g-cost lcd">${cost === null ? 'MAX' : `${cost}<i class="coin"></i>`}</span>
+        </button>`;
       }).join('');
+      const again = tipFor && $('garage-items').querySelector(`[data-arg="${tipFor}"]`);
+      $('garage-tip').textContent = again ? again.dataset.tip : TIP_DEFAULT;
       show('garage');
     },
   };

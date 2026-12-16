@@ -2,6 +2,9 @@
 // No DOM or 3D code here, so this file can be tested with Node.
 
 export const SAVE_KEY = 'ashfall-highway-save-v1';
+// The previous good save, kept beside the current one in case it is ever damaged.
+export const BACKUP_KEY = SAVE_KEY + '-backup';
+export const SAVE_FILE_TAG = 'final-mile-save';
 
 // Every upgrade also bolts something onto the car.
 export const UPGRADES = {
@@ -96,38 +99,67 @@ export function defaultSave() {
   };
 }
 
-export function loadSave(storage, rng = Math.random) {
+// Reads one stored save, or null if it is missing or is not a save at all.
+function readSaved(raw, rng) {
+  let data;
+  try { data = JSON.parse(raw); } catch { return null; }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  // Real saves always carry at least one of these numbers.
+  if (!['coins', 'best', 'rank', 'runs'].some(key => Number.isFinite(data[key]))) return null;
   const save = defaultSave();
-  try {
-    const data = JSON.parse(storage.getItem(SAVE_KEY));
-    if (data && typeof data === 'object') {
-      for (const key of ['coins', 'best', 'rank', 'runs']) {
-        if (Number.isFinite(data[key]) && data[key] >= 0) save[key] = Math.floor(data[key]);
-      }
-      save.muted = data.muted === true;
-      save.lowGraphics = data.lowGraphics === true;
-      for (const id of Object.keys(UPGRADES)) {
-        const lvl = data.levels?.[id];
-        if (Number.isInteger(lvl)) save.levels[id] = Math.min(Math.max(lvl, 0), UPGRADES[id].costs.length);
-      }
-      if (Array.isArray(data.missions) && data.missions.length === 3
-          && data.missions.every(m => m && MISSION_TYPES[m.type] && Number.isFinite(m.target))) {
-        save.missions = data.missions.map(m => ({ type: m.type, target: m.target, done: m.done === true }));
-      }
-    }
-  } catch {
-    // A missing or damaged save starts a new game.
+  for (const key of ['coins', 'best', 'rank', 'runs']) {
+    if (Number.isFinite(data[key]) && data[key] >= 0) save[key] = Math.floor(data[key]);
+  }
+  save.muted = data.muted === true;
+  save.lowGraphics = data.lowGraphics === true;
+  for (const id of Object.keys(UPGRADES)) {
+    const lvl = data.levels?.[id];
+    if (Number.isInteger(lvl)) save.levels[id] = Math.min(Math.max(lvl, 0), UPGRADES[id].costs.length);
+  }
+  if (Array.isArray(data.missions) && data.missions.length === 3
+      && data.missions.every(m => m && MISSION_TYPES[m.type] && Number.isFinite(m.target))) {
+    save.missions = data.missions.map(m => ({ type: m.type, target: m.target, done: m.done === true }));
   }
   if (!save.missions) save.missions = dealMissions(save.rank, rng);
   return save;
 }
 
+export function loadSave(storage, rng = Math.random) {
+  for (const key of [SAVE_KEY, BACKUP_KEY]) {
+    let raw = null;
+    try { raw = storage.getItem(key); } catch { /* unreadable: try the backup */ }
+    const found = raw && readSaved(raw, rng);
+    if (found) return found;
+  }
+  // A missing or damaged save starts a new game.
+  const save = defaultSave();
+  save.missions = dealMissions(save.rank, rng);
+  return save;
+}
+
 export function writeSave(storage, save) {
   try {
+    const previous = storage.getItem(SAVE_KEY);
+    // Keep the last good copy: only a save that reads back properly replaces the backup.
+    if (previous && readSaved(previous, Math.random)) storage.setItem(BACKUP_KEY, previous);
     storage.setItem(SAVE_KEY, JSON.stringify(save));
   } catch {
     // Storage can be unavailable (private mode); the game still plays.
   }
+}
+
+// The save as a file or a block of text a player can keep, move to another device, or paste back in.
+export function exportSave(save, now = Date.now()) {
+  return JSON.stringify({ game: SAVE_FILE_TAG, version: 1, savedAt: new Date(now).toISOString(), save }, null, 2);
+}
+
+// Returns a clean save from exported text (or bare save JSON), or null if it is not one. Never trusts the text.
+export function importSave(text, rng = Math.random) {
+  let data;
+  try { data = JSON.parse(String(text).trim()); } catch { return null; }
+  if (!data || typeof data !== 'object') return null;
+  const inner = data.game === SAVE_FILE_TAG ? data.save : data;
+  return readSaved(JSON.stringify(inner ?? null), rng);
 }
 
 export function upgradeCost(save, id) {

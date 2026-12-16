@@ -251,3 +251,37 @@ test('every change of place is inside a tunnel, and events end before it', () =>
   }
   assert.ok(SIGHT > TUNNEL_HALF);
 });
+
+test('a damaged save falls back to the last good backup, then to a new game', () => {
+  const store = memoryStorage();
+  const save = R.loadSave(store);
+  save.coins = 321;
+  R.writeSave(store, save);
+  save.coins = 400;
+  R.writeSave(store, save);
+  store.setItem(R.SAVE_KEY, '{ not json');
+  assert.equal(R.loadSave(store).coins, 321);
+  store.setItem(R.BACKUP_KEY, 'nope');
+  assert.equal(R.loadSave(store).coins, 0);
+});
+
+test('an exported save imports back identically, and junk is refused', () => {
+  const save = R.loadSave(memoryStorage());
+  save.coins = 777; save.best = 4321; save.rank = 3; save.levels.hull = 2;
+  const back = R.importSave(R.exportSave(save));
+  assert.deepEqual(back, save);
+  assert.deepEqual(R.importSave(JSON.stringify(save)), save);
+  for (const junk of ['', 'hello', '[]', 'null', '{}', '{"game":"final-mile-save"}', '{"coins":"lots"}']) {
+    assert.equal(R.importSave(junk), null, junk);
+  }
+});
+
+test('an imported save is clamped: no negative coins, no upgrade levels past the top', () => {
+  const back = R.importSave(JSON.stringify({ coins: -50, best: 12.9, runs: 1e3, levels: { hull: 99, ram: -4, bogus: 5 }, missions: [{ type: 'nope', target: 1 }] }));
+  assert.equal(back.coins, 0);
+  assert.equal(back.best, 12);
+  assert.equal(back.levels.hull, R.UPGRADES.hull.costs.length);
+  assert.equal(back.levels.ram, 0);
+  assert.equal(back.levels.bogus, undefined);
+  assert.equal(back.missions.length, 3);
+});

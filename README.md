@@ -8,7 +8,9 @@ Plain HTML and JavaScript with [Three.js](https://threejs.org/) (loaded from a C
 
 ## Play
 
-You need [Node.js](https://nodejs.org/) (any recent version).
+**Play online: https://shannon0103.github.io/Final-Mile/**
+
+Or run it yourself. You need [Node.js](https://nodejs.org/) (any recent version).
 
 ```
 node server.js --open
@@ -29,19 +31,9 @@ On Windows you can double-click `play.bat` instead. The game opens at http://loc
 ## Modes
 
 - **Drive**: the main game. Earn coins, buy upgrades in the garage, finish missions to rank up.
-- **Versus**: two trucks on one road. Race the computer (easy, normal or hard) or play two players on one keyboard. Player 1 uses `A` `D` / `W` jump / `S` fire; player 2 uses `←` `→` / `↑` jump / `↓` fire. Whoever is still driving when the other is wrecked wins.
-
-## Development
-
-```
-node --test          # unit tests for the rules
-node server.js       # local server
-python tools/single_file.py   # packs everything into one HTML file
-```
-
-Add `?debug` to the address for a test hook (`window.__game`); runs in debug mode never touch your saved progress. `?trailer` makes the game film its own trailer.
-
-The creature, truck and ship models are made in Blender by the scripts in `tools/blender`. `tools/make_sounds.py` builds the sound pack.
+- **Online**: two trucks, the same disasters. Race the computer (easy, normal or hard) or play two players on one keyboard. Player 1 uses `A` `D` / `W` jump / `S` fire; player 2 uses `←` `→` / `↑` jump / `↓` fire. Whoever is still driving when the other is wrecked wins.
+- **Online, with a friend** (same menu): race a friend over the internet. Create a room and send them the 5-letter code (or the invite link), or press *Find a player* to be matched with whoever else is searching. Both of you drive the same route and disasters on your own machines and see each other as a see-through ghost truck; furthest distance wins. Connections go straight between the two browsers (WebRTC through the free PeerJS broker), so there is no game server.
+- **Saving**: progress (coins, upgrades, missions, best distance) saves automatically in your browser, so you carry on where you left off. It stays on that browser and device; use **Settings → Save data** to download your save, or copy it, and load it on another device.
 
 ## Credits
 

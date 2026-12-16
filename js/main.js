@@ -13,6 +13,7 @@ import { textures } from './textures.js';
 import { decorate, decorateTunnel } from './scenery.js';
 import { createTrailer } from './trailer.js';
 import { createPilot } from './pilot.js';
+import { createOnline, cleanCode } from './online.js';
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const debug = new URLSearchParams(location.search).has('debug');
@@ -27,6 +28,24 @@ const storage = (() => {
 })();
 const save = R.loadSave(storage);
 const persist = () => R.writeSave(storage, save);
+// Ask the browser not to clear the save when it is short of space (it may say no, quietly).
+let askedPersist = false;
+const keepStorage = () => {
+  if (askedPersist) return;
+  askedPersist = true;
+  try { navigator.storage?.persist?.(); } catch { /* not available */ }
+};
+// Nothing is lost if the tab is closed or the phone swaps apps in the middle of a menu.
+addEventListener('pagehide', persist);
+document.addEventListener('visibilitychange', () => { if (document.hidden) persist(); });
+
+document.getElementById('save-file').addEventListener('change', e => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  if (file.size > 200_000) { ui.saveData({ info: saveInfo(), status: 'That file is too big to be a save.' }); return; }
+  file.text().then(loadSaveText, () => ui.saveData({ info: saveInfo(), status: 'That file could not be read.' }));
+});
 
 const gfx = createGraphics(document.getElementById('game'));
 const { scene, camera } = gfx;
@@ -59,20 +78,43 @@ const ui = createUI({
   },
   versus: openVersus,
   vs: startVersus,
-  vsagain() { startVersus(vs?.mode ?? 'cpu'); },
+  vsagain: playAgain,
+  olhost() { ensureNet().host(); },
+  oljoin: joinFromInput,
+  olquick() { ensureNet().quick(); },
+  olcopy() {
+    if (!net?.code) return;
+    const link = `${location.origin}${location.pathname}?join=${net.code}`;
+    navigator.clipboard?.writeText(link).then(() => ui.toast('Invite link copied'), () => ui.toast(`Share this code: ${net.code}`));
+  },
+  olback() {
+    net?.leave();
+    lobbyBusy = false;
+    ui.onlineView({});
+  },
   vslevel(level) {
     versusLevel = level;
     ui.versusMenu(level);
   },
   reset: resetGame,
+  settings: openSettings,
+  savedata: openSaveData,
+  savefile: downloadSave,
+  savecopy: copySave,
+  saveload() { loadSaveText(ui.saveText()); },
+  savepick() { document.getElementById('save-file').click(); },
   mute: toggleMute,
   quality: toggleQuality,
   buy(id) {
-    if (R.buy(save, id).ok) {
+    const result = R.buy(save, id);
+    if (result.ok) {
       audio.sfx('reward');
       persist();
       truck.reset(save.levels);
       ui.garage(save);
+    } else {
+      audio.sfx('empty');
+      ui.toast(result.reason === 'maxed' ? 'Already fully upgraded' : 'Not enough coins');
     }
   },
 });
@@ -107,6 +149,7 @@ let cooldown = 0;
 let clock = 0;
 
 function startRun() {
+  keepStorage();
   leaveVersus();
   audio.unlock();
   audio.sfx('click');
@@ -142,14 +185,35 @@ function resetToIdle() {
   truck.reset(save.levels);
 }
 
+function dropNet() {
+  net?.leave();
+  lobbyBusy = false;
+}
+
 function openTitle() {
+  dropNet();
   if (run) resetToIdle();
   state = 'title';
   audio.music(false);
   ui.title(save);
 }
 
+function openSettings() {
+  dropNet();
+  audio.unlock();
+  audio.sfx('click');
+  if (run) resetToIdle();
+  state = 'settings';
+  audio.music(false);
+  armReset(false);
+  ui.settings(save);
+}
+
+// Sound, graphics and reset live on the Settings screen; the title keeps only its stats.
+const refreshMenu = () => (state === 'settings' ? ui.settings(save) : ui.title(save));
+
 function openGarage() {
+  dropNet();
   audio.unlock();
   audio.sfx('click');
   if (run) resetToIdle();
@@ -159,12 +223,13 @@ function openGarage() {
 }
 
 function openMissions() {
+  dropNet();
   state = 'missions';
   ui.missions(save);
 }
 
 function pause() {
-  if (state !== 'play' || director) return;
+  if (state !== 'play' || director || vs?.mode === 'online') return;
   state = 'pause';
   audio.hold(true);
   audio.music(false);
@@ -190,19 +255,243 @@ const TWO_KEYS = [
   { left: ['ArrowLeft'], right: ['ArrowRight'], jump: ['ArrowUp'], fire: ['ArrowDown', 'Enter', 'Slash', 'ShiftRight'] },
 ];
 // Against the computer the usual keys work; with two players each has a side of the keyboard.
-const keysFor = i => (vs.mode === 'cpu' ? { left: LEFT, right: RIGHT, jump: JUMP, fire: FIRE } : TWO_KEYS[i]);
+const keysFor = i => (vs.mode !== '2p' ? { left: LEFT, right: RIGHT, jump: JUMP, fire: FIRE } : TWO_KEYS[i]);
 
-function leaveVersus() {
+function leaveVersus(keepNet = false) {
+  if (!keepNet) {
+    net?.leave();
+    lobbyBusy = false;
+  }
   if (!vs) return;
   vs = null;
   truck2.group.visible = false;
   truck2.dropLatch();
+  truck2.mend();
+  truck2.ghostly(false);
   truck.rollsAway = truck2.rollsAway = false;
   ui.versusMode(false);
+  ui.versusNote('');
   ui.latch(null);
 }
 
+// --- Online: two machines, one route. Each plays its own world; the other truck is a see-through ghost placed by distance. ---
+let net = null;
+let lobbyBusy = false;
+let hiddenTimer = 0;
+
+function ensureNet() {
+  net ??= createOnline({
+    status(text, extra = {}) {
+      lobbyBusy = !!(extra.waiting || extra.searching);
+      if (state === 'vsmenu') ui.onlineView({ status: text, ...extra });
+    },
+    connected(role) {
+      if (role === 'host') {
+        const seed = (Math.random() * 2 ** 32) >>> 0;
+        net.send({ t: 'start', seed });
+        startVersus('online', seed);
+      } else if (state === 'vsmenu') {
+        ui.onlineView({ status: 'Connected. Waiting for the race to start…', searching: true });
+      }
+    },
+    message: onNetMessage,
+    closed(why) {
+      if (vs?.mode === 'online') {
+        vs.linkGone = true;
+        if (vs.phase !== 'done') finishOnline('left', why);
+      } else if (state === 'vsmenu') {
+        lobbyBusy = false;
+        ui.onlineView({ status: 'The connection was lost.' });
+      }
+    },
+  });
+  return net;
+}
+
+function joinFromInput() {
+  ensureNet().join(ui.onlineCode());
+}
+
+function playAgain() {
+  if (vs?.mode !== 'online') return startVersus(vs?.mode ?? 'cpu');
+  if (vs.linkGone || !net?.connected) return openVersus();
+  vs.meAgain = true;
+  net.send({ t: 'again' });
+  ui.versusNote('Waiting for your rival…');
+  maybeRematch();
+}
+
+function maybeRematch() {
+  if (!(vs?.meAgain && vs.theyAgain) || net?.role !== 'host') return;
+  const seed = (Math.random() * 2 ** 32) >>> 0;
+  net.send({ t: 'start', seed });
+  startVersus('online', seed);
+}
+
+// A small seeded random number generator, so both players build the same route.
+function seededRng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Whatever the other player sends is only data: it is clamped, never trusted.
+const clampNum = (v, lo, hi, fallback = 0) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback);
+
+function onNetMessage(m) {
+  const rival = vs?.mode === 'online' ? vs.players[1] : null;
+  switch (m.t) {
+    case 'start':
+      if (net?.role === 'guest' && (state === 'vsmenu' || rival)) startVersus('online', clampNum(m.seed, 0, 2 ** 32 - 1));
+      break;
+    case 's':
+      if (!rival) break;
+      rival.run.maxHp = clampNum(m.mh, 1, 10000, 100);
+      rival.run.hp = clampNum(m.hp, 0, rival.run.maxHp);
+      rival.run.jumps = clampNum(m.j, 0, 99);
+      rival.run.ammo = clampNum(m.a, 0, 99);
+      rival.run.dist = Math.max(rival.run.dist, clampNum(m.d, 0, 1e6));
+      rival.link = { d: clampNum(m.d, 0, 1e6), x: clampNum(m.x, -6, 6), y: clampNum(m.y, -1, 30), at: performance.now() };
+      break;
+    case 'dead':
+      if (!rival) break;
+      rival.run.over = true;
+      rival.run.hp = 0;
+      rival.run.dist = Math.max(rival.run.dist, clampNum(m.d, 0, 1e6));
+      break;
+    case 'again':
+      if (rival) {
+        vs.theyAgain = true;
+        maybeRematch();
+      }
+      break;
+    default:
+  }
+}
+
+// Where the rival is shown: ahead or behind by how much further it has driven, see-through and untouchable.
+function placeGhost(dt) {
+  const [me, them] = vs.players;
+  const g = them.truck;
+  const link = them.link;
+  let d = them.run.dist;
+  if (link && !them.run.over) {
+    d = link.d + R.speedAt(link.d) * Math.min((performance.now() - link.at) / 1000, 0.8);
+    them.gx = them.gx === undefined ? link.x : them.gx + (link.x - them.gx) * Math.min(1, dt * 12);
+    g.x = them.gx;
+    g.y = link.y;
+  }
+  them.shown = d;
+  if (them.run.over && !g.wrecked) {
+    g.crash();
+    world.burst(g.x, 1.2, 0, 0xff7a18, 30, 12);
+  }
+  if (g.wrecked) g.wreckStep(dt, 0);
+  else g.apply(speed);
+  g.group.position.z = Math.max(-400, Math.min(60, me.run.dist - d));
+}
+
+function decideOnline(dt) {
+  const [me, them] = vs.players;
+  if (!vs.verdict) {
+    const a = me.run.dist, b = them.run.dist;
+    if (me.dead && them.run.over) vs.verdict = Math.abs(a - b) < 1 ? 'draw' : a > b ? 'win' : 'lose';
+    else if (me.dead && them.shown > a) vs.verdict = 'lose';
+    else if (!me.dead && them.run.over && a > b) vs.verdict = 'win';
+    vs.verdictIn = vs.verdict === 'win' ? 2.6 : 1.4;
+    return;
+  }
+  vs.verdictIn -= dt;
+  if (vs.verdictIn <= 0) finishOnline(vs.verdict);
+}
+
+function updateOnline(dt) {
+  const [me, them] = vs.players;
+  vs.t += dt;
+  if (vs.phase === 'count') {
+    const left = 3.2 - vs.t;
+    ui.versusCount(left > 2.2 ? '3' : left > 1.2 ? '2' : left > 0.2 ? '1' : 'GO!');
+    world.update(dt, 0, me.run, me.truck, false);
+    placeGhost(dt);
+    if (left <= 0) {
+      vs.phase = 'race';
+      vs.t = 0;
+      speed = 24;
+    }
+    return;
+  }
+  if (vs.t > 0.7) ui.versusCount('');
+  me.cooldown = Math.max(0, me.cooldown - dt);
+  speed = me.run.over ? Math.max(0, speed - 30 * dt) : R.speedAt(me.run.dist);
+  if (me.run.over) me.truck.wreckStep(dt, speed);
+  else stepPlayer(me, 0, dt, speed);
+  run = me.run;
+  world.update(dt, speed, me.run, me.truck, me.run.over ? 'dying' : true, null);
+  trackStage(me.run.dist);
+  if (me.run.hp < lastHp) hurtFlash = 1;
+  lastHp = me.run.hp;
+  if (me.run.over && !me.dead) {
+    me.dead = true;
+    me.latch = null;
+    world.burst(me.truck.x, 1.2, 0, 0xff7a18, 40, 14);
+    world.burst(me.truck.x, 1.2, 0, 0x222222, 20, 8);
+    me.truck.crash();
+    world.shake = 1;
+    audio.sfx('boom');
+    audio.sfx('over');
+    net.send({ t: 'dead', d: me.run.dist });
+  }
+  placeGhost(dt);
+  vs.sendIn = (vs.sendIn ?? 0) - dt;
+  if (vs.sendIn <= 0 && !me.dead) {
+    vs.sendIn = 1 / 15;
+    net.send({ t: 's', d: me.run.dist, x: me.truck.x, y: me.truck.y, hp: me.run.hp, mh: me.run.maxHp, j: me.run.jumps, a: me.run.ammo });
+  }
+  decideOnline(dt);
+  ui.versusNote(me.dead && !vs.verdict ? `Wrecked at ${Math.floor(me.run.dist)} m. Your rival is at ${Math.floor(them.shown ?? 0)} m: they need to pass you to win.` : '');
+}
+
+function finishOnline(result, why) {
+  if (vs.phase === 'done') return;
+  vs.phase = 'done';
+  const [me, them] = vs.players;
+  const a = me.run.dist, b = them.run.dist;
+  let title, line;
+  if (result === 'left') {
+    title = 'Your rival left';
+    line = why === 'silent' ? 'Lost contact with your rival: the race is yours.' : 'They left the race: it is yours.';
+  } else {
+    title = result === 'win' ? 'You win!' : result === 'lose' ? 'You lose' : 'A draw';
+    line = result === 'draw' ? 'Wrecked at the same distance.' : `${result === 'win' ? 'Drove' : 'Rival drove'} ${Math.floor(Math.abs(a - b))} m further.`;
+  }
+  if (result === 'win' || result === 'left') audio.sfx('reward');
+  state = 'vsresult';
+  speed = 0;
+  audio.silence();
+  audio.music(false);
+  audio.engine(0, false);
+  ui.versusCount('');
+  ui.versusNote('');
+  ui.versusResult({ title, line, names: ['You', 'Rival'], dists: [a, b] });
+}
+
+function abandonRace() {
+  const me = vs?.players[0];
+  if (vs?.mode !== 'online' || !me || me.run.over || vs.phase !== 'race') return;
+  // A tab left in the background cannot keep racing: it counts as quitting.
+  me.run.over = true;
+  me.run.hp = 0;
+  me.run.cause = 'Left the race';
+  net?.send({ t: 'dead', d: me.run.dist });
+}
+
 function openVersus() {
+  dropNet();
   audio.unlock();
   audio.sfx('click');
   if (run) resetToIdle();
@@ -211,30 +500,36 @@ function openVersus() {
   ui.versusMenu(versusLevel);
 }
 
-function startVersus(mode) {
-  leaveVersus();
+function startVersus(mode, seed = 0) {
+  leaveVersus(true);
   audio.unlock();
   audio.sfx('click');
+  const online = mode === 'online';
   // Both trucks are the stock truck: nothing bought in the garage counts here, and nothing earned here is kept.
   const stock = R.loadSave({ getItem: () => null });
   stats = R.carStats(stock);
-  const route = buildRoute();
+  const route = buildRoute(online ? seededRng(seed) : Math.random);
   world.reset(route);
   world.prefill();
   sky.setCause(route.cause);
   sky.snap(route.legs[0].look);
   truck.reset(stock.levels);
   truck2.reset(stock.levels);
-  truck.x = -1.9;
-  truck2.x = 1.9;
+  truck2.ghostly(online);
+  truck.x = online ? 0 : -1.9;
+  truck2.x = online ? 0 : 1.9;
   truck.apply(0);
   truck2.apply(0);
-  truck.rollsAway = truck2.rollsAway = true;
+  truck.rollsAway = true;
+  truck2.rollsAway = !online;
   truck2.group.visible = true;
   const player = (t, name, pilot) => ({ truck: t, run: R.createRun(stats), name, pilot, cooldown: 0, latch: null, dead: false });
   vs = {
     mode, phase: 'count', t: 0, over: 0,
-    players: [
+    players: online ? [
+      player(truck, 'YOU', null),
+      { ...player(truck2, 'RIVAL', null), remote: true, run: { hp: 100, maxHp: 100, dist: 0, over: false, jumps: stats.jumps, ammo: stats.ammo, time: 0 } },
+    ] : [
       player(truck, 'PLAYER 1', null),
       player(truck2, mode === 'cpu' ? 'COMPUTER' : 'PLAYER 2', mode === 'cpu' ? createPilot(world, versusLevel) : null),
     ],
@@ -250,6 +545,7 @@ function startVersus(mode) {
   audio.music(true);
   ui.show(null);
   ui.versusMode(true);
+  ui.versusNote('');
   ui.versusNames(vs.players[0].name, vs.players[1].name);
   ui.latch(null);
 }
@@ -275,7 +571,7 @@ function vsShoot(p) {
 
 function vsKey(code) {
   vs.players.forEach((p, i) => {
-    if (p.pilot) return;
+    if (p.pilot || p.remote) return;
     const map = keysFor(i);
     if (map.jump.includes(code)) vsJump(p);
     else if (map.fire.includes(code)) vsShoot(p);
@@ -297,7 +593,47 @@ function trackStage(dist) {
   }
 }
 
+// One truck's turn: its steering (keys or the computer), the zombie on its roof, and its movement.
+function stepPlayer(p, i, dt, speed) {
+  R.tickRun(p.run, dt, speed * dt);
+  let steer;
+  if (p.pilot) {
+    const act = p.pilot(dt, p.truck, p.run, speed);
+    steer = act.steer;
+    if (act.jump) vsJump(p);
+    if (act.fire) vsShoot(p);
+  } else {
+    const map = keysFor(i);
+    steer = (map.right.some(k => keys.has(k)) ? 1 : 0) - (map.left.some(k => keys.has(k)) ? 1 : 0);
+  }
+  let grip = legAt(world.route, p.run.dist).place === 'frost' && !tunnelAt(world.route, p.run.dist) ? 0.28 : 1;
+  p.latch = null;
+  if (p.truck.latch) {
+    const hold = p.truck.latch;
+    const r = p.truck.latchStep(dt, steer);
+    steer = r.steer;
+    grip *= 0.6;
+    hold.chew += dt;
+    if (hold.chew > R.CHEW_DELAY) {
+      hold.chew -= 1.2;
+      world.hurt(p.run, p.truck, 'latch');
+    }
+    p.latch = r.progress;
+    if (r.shaken) {
+      world.shakeOffLatcher(p.truck, p.run);
+      if (i === 0) audio.sfx('shake');
+      p.latch = null;
+    }
+  }
+  p.truck.update(dt, steer, stats.steer, speed, world.groundAt(p.truck.x), grip);
+  if (p.truck.landed) {
+    p.truck.landed = false;
+    world.burst(p.truck.x, 0.2, 0.8, 0x8a7a6a, 8, 4);
+  }
+}
+
 function updateVersus(dt) {
+  if (vs.mode === 'online') return updateOnline(dt);
   const [a, b] = vs.players;
   vs.t += dt;
   if (vs.phase === 'count') {
@@ -320,41 +656,7 @@ function updateVersus(dt) {
       p.truck.wreckStep(dt, speed);
       return;
     }
-    R.tickRun(p.run, dt, speed * dt);
-    let steer;
-    if (p.pilot) {
-      const act = p.pilot(dt, p.truck, p.run, speed);
-      steer = act.steer;
-      if (act.jump) vsJump(p);
-      if (act.fire) vsShoot(p);
-    } else {
-      const map = keysFor(i);
-      steer = (map.right.some(k => keys.has(k)) ? 1 : 0) - (map.left.some(k => keys.has(k)) ? 1 : 0);
-    }
-    let grip = legAt(world.route, p.run.dist).place === 'frost' && !tunnelAt(world.route, p.run.dist) ? 0.28 : 1;
-    p.latch = null;
-    if (p.truck.latch) {
-      const hold = p.truck.latch;
-      const r = p.truck.latchStep(dt, steer);
-      steer = r.steer;
-      grip *= 0.6;
-      hold.chew += dt;
-      if (hold.chew > R.CHEW_DELAY) {
-        hold.chew -= 1.2;
-        world.hurt(p.run, p.truck, 'latch');
-      }
-      p.latch = r.progress;
-      if (r.shaken) {
-        world.shakeOffLatcher(p.truck, p.run);
-        if (i === 0) audio.sfx('shake');
-        p.latch = null;
-      }
-    }
-    p.truck.update(dt, steer, stats.steer, speed, world.groundAt(p.truck.x), grip);
-    if (p.truck.landed) {
-      p.truck.landed = false;
-      world.burst(p.truck.x, 0.2, 0.8, 0x8a7a6a, 8, 4);
-    }
+    stepPlayer(p, i, dt, speed);
   });
   const lead = alive[0] ?? a;
   const rival = alive[1] ? { run: alive[1].run, truck: alive[1].truck } : null;
@@ -427,6 +729,51 @@ function armReset(on) {
   button.classList.toggle('armed', on);
 }
 
+function saveInfo() {
+  return `Rank ${save.rank + 1} · Best ${save.best} m · ${save.coins} coins · ${save.runs} runs`;
+}
+
+function openSaveData(status = '') {
+  audio.unlock();
+  audio.sfx('click');
+  state = 'savemenu';
+  ui.saveData({ text: R.exportSave(save), info: saveInfo(), status: typeof status === 'string' ? status : '' });
+}
+
+function downloadSave() {
+  audio.sfx('click');
+  const blob = new Blob([R.exportSave(save)], { type: 'application/json' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = 'final-mile-save.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 4000);
+  ui.saveData({ info: saveInfo(), status: 'Save downloaded. Keep the file somewhere safe.' });
+}
+
+function copySave() {
+  audio.sfx('click');
+  const text = R.exportSave(save);
+  const done = ok => ui.saveData({ text, info: saveInfo(), status: ok ? 'Copied. Paste it somewhere safe.' : 'Copy it from the box above.' });
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(() => done(true), () => done(false));
+  else done(false);
+}
+
+// Loading replaces the whole save, so it is checked first and the old one stays as the backup.
+function loadSaveText(text) {
+  audio.sfx('click');
+  const loaded = R.importSave(text);
+  if (!loaded) {
+    ui.saveData({ info: saveInfo(), status: 'That is not a Final Mile save. Nothing was changed.' });
+    return;
+  }
+  Object.assign(save, loaded);
+  persist();
+  audio.setMuted(save.muted);
+  truck.reset(save.levels);
+  ui.saveData({ text: R.exportSave(save), info: saveInfo(), status: 'Save loaded.' });
+}
+
 function resetGame() {
   audio.unlock();
   audio.sfx('click');
@@ -439,7 +786,7 @@ function resetGame() {
   Object.assign(save, R.loadSave({ getItem: () => null }), { muted, lowGraphics });
   persist();
   truck.reset(save.levels);
-  ui.title(save);
+  refreshMenu();
   ui.toast('Game reset');
 }
 
@@ -448,7 +795,7 @@ function toggleMute() {
   audio.unlock();
   audio.setMuted(save.muted);
   persist();
-  if (state === 'title') ui.title(save);
+  if (state === 'title' || state === 'settings') refreshMenu();
   else ui.toast(save.muted ? 'Sound off' : 'Sound on');
 }
 
@@ -456,7 +803,7 @@ function toggleQuality() {
   save.lowGraphics = !save.lowGraphics;
   gfx.setQuality(!save.lowGraphics);
   persist();
-  ui.title(save);
+  refreshMenu();
 }
 
 function jump() {
@@ -494,6 +841,11 @@ const JUMP = ['Space'];
 const FIRE = ['ArrowUp', 'KeyJ', 'KeyW'];
 
 window.addEventListener('keydown', e => {
+  // Typing a room code must not steer, mute or pause the game.
+  if (e.target?.tagName === 'INPUT' || e.target?.tagName === 'TEXTAREA') {
+    if (e.code === 'Enter' && e.target.id === 'ol-code') joinFromInput();
+    return;
+  }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (state === 'play' && [...LEFT, ...RIGHT, ...JUMP, ...FIRE, ...(vs ? ['KeyS', 'KeyF', 'ArrowDown', 'Enter', 'Slash', 'ShiftRight'] : [])].includes(e.code)) e.preventDefault();
   if (e.repeat) return;
@@ -502,7 +854,7 @@ window.addEventListener('keydown', e => {
   else if (e.code === 'KeyP' || e.code === 'Escape') {
     if (state === 'play') pause();
     else if (state === 'pause') resume();
-    else if (state === 'garage' || state === 'missions' || state === 'vsmenu') openTitle();
+    else if (state === 'garage' || state === 'missions' || state === 'vsmenu' || state === 'savemenu' || state === 'settings') openTitle();
   } else if (state === 'play') {
     if (vs) vsKey(e.code);
     else if (JUMP.includes(e.code)) jump();
@@ -511,7 +863,14 @@ window.addEventListener('keydown', e => {
 });
 window.addEventListener('keyup', e => keys.delete(e.code));
 window.addEventListener('blur', () => { keys.clear(); pause(); });
-document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
+document.addEventListener('visibilitychange', () => {
+  clearTimeout(hiddenTimer);
+  if (vs?.mode === 'online') {
+    if (document.hidden) hiddenTimer = setTimeout(abandonRace, 5000);
+    return;
+  }
+  if (document.hidden) pause();
+});
 
 // How far under the roof the truck is, from 0 to 1.
 function tunnelCover(dist) {
@@ -634,22 +993,25 @@ function update(dt) {
   if (state === 'play') audio.engine(speed, true);
   // The hull bar goes down to nothing when the run ends, too.
   const where = leg.night ? `Night · ${NIGHTS[leg.night].name}` : PLACES[leg.place].name;
-  if (vs) ui.versusHud(vs.players, run.dist, where);
+  if (vs) {
+    const ahead = vs.mode === 'online' && vs.players[1].shown !== undefined ? Math.round(vs.players[1].shown - run.dist) : null;
+    ui.versusHud(vs.players, run.dist, ahead === null ? where : `${where} · ${ahead >= 0 ? 'Rival +' : 'You +'}${Math.abs(ahead)} m`);
+  }
   else if (state === 'play' || state === 'dying') ui.hud(run, save, where);
 }
 
 function render() {
-  if (state === 'title' || state === 'garage' || state === 'missions' || state === 'vsmenu') {
+  if (state === 'title' || state === 'garage' || state === 'missions' || state === 'vsmenu' || state === 'savemenu' || state === 'settings') {
     const a = Math.sin(clock * 0.2) * 0.18 + 0.36;
     const radius = state === 'garage' ? 8 : 9;
     camera.position.set(Math.sin(a) * radius, 3.1, Math.cos(a) * radius);
     // Aim to one side so the truck is not hidden behind the menu.
-    const shift = window.innerWidth > 760 ? -3 : 0; // the menu sits left on wide windows
-    camera.lookAt(Math.cos(a) * shift, 1.7, -Math.sin(a) * shift);
+    const shift = window.innerWidth > 760 && state !== 'garage' ? -3 : 0; // the menu sits left on wide windows; the garage keeps the truck in the middle
+    camera.lookAt(Math.cos(a) * shift, state === 'garage' ? 0.6 : 1.7, -Math.sin(a) * shift);
   } else if (!director?.camera(camera)) {
     const s = world.shake * world.shake * 0.5;
     // In versus the camera keeps both trucks in view, or follows the one still running.
-    const watch = vs ? vs.players.filter(p => !p.dead) : [];
+    const watch = vs ? vs.players.filter(p => !p.dead && !p.remote) : [];
     const focus = watch.length ? {
       x: watch.reduce((sum, p) => sum + p.truck.x, 0) / watch.length,
       y: watch.reduce((sum, p) => sum + p.truck.y, 0) / watch.length,
@@ -753,6 +1115,12 @@ loadModels()
     warmUp();
     document.getElementById('loading')?.remove();
     if (filming) openCinema();
+    const invite = cleanCode(new URLSearchParams(location.search).get('join') ?? '');
+    if (invite.length === 5) {
+      openVersus();
+      document.getElementById('ol-code').value = invite;
+      ensureNet().join(invite);
+    }
   });
 
 // ?trailer: the game films itself. Everything on the page is hidden except the picture being recorded.
@@ -829,6 +1197,8 @@ if (debug) {
     tick(dt = 1 / 60) { update(dt); },
     setpiece(name) { world.setpieces.start(name, speed, truck, stage); },
     get vs() { return vs; },
+    get net() { return net; },
+    ensureNet,
     truck2,
     versus(mode = 'cpu', level = 'normal') {
       versusLevel = level;

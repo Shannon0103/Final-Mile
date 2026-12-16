@@ -67,12 +67,8 @@
       <button class="primary" data-action="play">Drive</button>
       <button data-action="garage">Garage</button>
       <button data-action="missions">Missions</button>
-      <button data-action="versus">Versus</button>
-      <div class="row">
-        <button id="mute-button" data-action="mute">Sound: on (M)</button>
-        <button id="quality-button" data-action="quality">Graphics: high</button>
-      </div>
-      <button id="reset-button" class="danger" data-action="reset">Reset game</button>
+      <button data-action="versus">Online</button>
+      <button data-action="settings">Settings</button>
       <p class="keys">Steer <kbd>A</kbd><kbd>D</kbd> or <kbd>←</kbd><kbd>→</kbd><br>
         Jump <kbd>Space</kbd> · Fire <kbd>J</kbd> or <kbd>↑</kbd> · Pause <kbd>P</kbd></p>
     </div>
@@ -94,22 +90,69 @@
     </div>
   </div>
   <div id="vs-count" aria-live="assertive"></div>
+  <div id="vs-note" hidden></div>
 
   <section id="screen-versus" class="screen side" hidden>
     <div class="card">
-      <h2>Versus</h2>
-      <p class="tag">Two trucks, one road, the same disasters. Whoever is still driving when the other is wrecked wins.</p>
-      <button class="primary" data-action="vs" data-arg="cpu">Race the computer</button>
-      <div class="row" id="vs-levels">
-        <button data-action="vslevel" data-arg="easy">Easy</button>
-        <button data-action="vslevel" data-arg="normal">Normal</button>
-        <button data-action="vslevel" data-arg="hard">Hard</button>
+      <h2>Online</h2>
+      <p class="tag">Two trucks, the same disasters. Whoever is still driving when the other is wrecked wins.</p>
+      <div id="vs-main">
+        <button class="primary" data-action="vs" data-arg="cpu">Race the computer</button>
+        <div class="row" id="vs-levels">
+          <button data-action="vslevel" data-arg="easy">Easy</button>
+          <button data-action="vslevel" data-arg="normal">Normal</button>
+          <button data-action="vslevel" data-arg="hard">Hard</button>
+        </div>
+        <button data-action="vs" data-arg="2p">Two players, one keyboard</button>
+        <h3 class="sub">Online</h3>
+        <button data-action="olquick">Find a player</button>
+        <button data-action="olhost">Create a room</button>
+        <div class="row ol-join">
+          <input id="ol-code" type="text" maxlength="5" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Room code">
+          <button data-action="oljoin">Join</button>
+        </div>
+        <p class="keys">Player 1 <kbd>A</kbd><kbd>D</kbd> steer · <kbd>W</kbd> jump · <kbd>S</kbd> fire<br>
+          Player 2 <kbd>←</kbd><kbd>→</kbd> steer · <kbd>↑</kbd> jump · <kbd>↓</kbd> fire<br>
+          Against the computer or online, the usual keys (Space jumps, <kbd>J</kbd> fires)</p>
       </div>
-      <button data-action="vs" data-arg="2p">Two players, one keyboard</button>
-      <p class="keys">Player 1 <kbd>A</kbd><kbd>D</kbd> steer · <kbd>W</kbd> jump · <kbd>S</kbd> fire<br>
-        Player 2 <kbd>←</kbd><kbd>→</kbd> steer · <kbd>↑</kbd> jump · <kbd>↓</kbd> fire<br>
-        Against the computer, the usual keys (Space jumps, <kbd>J</kbd> fires)</p>
+      <div id="ol-wait" hidden>
+        <p id="ol-big" class="ol-big"></p>
+        <button data-action="olcopy" id="ol-copy">Copy invite link</button>
+        <button data-action="olback">Cancel</button>
+      </div>
+      <p id="ol-status" class="tag" role="status"></p>
+      <button data-action="title" id="vs-back">Back</button>
+    </div>
+  </section>
+
+  <section id="screen-settings" class="screen side" hidden>
+    <div class="card">
+      <h2>Settings</h2>
+      <button id="mute-button" data-action="mute">Sound: on (M)</button>
+      <button id="quality-button" data-action="quality">Graphics: high</button>
+      <button data-action="savedata">Save data</button>
+      <button id="reset-button" class="danger" data-action="reset">Reset game</button>
       <button data-action="title">Back</button>
+    </div>
+  </section>
+
+  <section id="screen-savedata" class="screen side" hidden>
+    <div class="card">
+      <h2>Save data</h2>
+      <p class="tag">Your progress saves by itself in this browser, so you can close the game and carry on later. To keep a copy, or to play on another device, take your save with you.</p>
+      <p id="save-info" class="tag"></p>
+      <div class="row">
+        <button data-action="savefile">Download save</button>
+        <button data-action="savecopy">Copy</button>
+      </div>
+      <textarea id="save-text" rows="5" spellcheck="false" aria-label="Save text" placeholder="Paste a saved game here to load it"></textarea>
+      <div class="row">
+        <button data-action="saveload" class="primary">Load pasted save</button>
+        <button data-action="savepick">Load a file…</button>
+      </div>
+      <input id="save-file" type="file" accept=".json,application/json,text/plain" hidden>
+      <p id="save-status" class="tag" role="status"></p>
+      <button data-action="settings">Back</button>
     </div>
   </section>
 
@@ -161,15 +204,21 @@
     </div>
   </section>
 
-  <section id="screen-garage" class="screen side" hidden>
-    <div class="card wide">
-      <h2>Garage</h2>
-      <p class="stats">Coins <b id="garage-coins">0</b></p>
-      <div id="garage-items"></div>
-      <div class="row">
-        <button class="primary" data-action="play">Drive</button>
-        <button data-action="title">Back</button>
-      </div>
+  <section id="screen-garage" class="screen garage" hidden>
+    <div class="g-coins plate"><span class="g-label">Coins</span><b id="garage-coins" class="lcd">0</b></div>
+    <div class="g-info plate">
+      <h3>Car info</h3>
+      <div id="garage-bars"></div>
+      <p class="g-key"><i class="cur"></i> Current <i class="max"></i> Max</p>
+    </div>
+    <div class="g-top">
+      <button class="plate-btn primary" data-action="play">Play</button>
+      <button class="plate-btn home" data-action="title" aria-label="Back to the menu">&#8962;</button>
+    </div>
+    <div class="g-dock plate">
+      <div class="g-tab">Upgrades</div>
+      <p id="garage-tip" class="g-tip" aria-live="polite">Pick an upgrade to bolt onto the truck.</p>
+      <div id="garage-items" class="g-cards"></div>
     </div>
   </section>
 

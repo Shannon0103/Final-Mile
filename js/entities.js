@@ -219,6 +219,30 @@ export class Truck {
     this.paint.emissive?.setHex(glow);
   }
 
+  // Makes the truck see-through (a rival driving on another machine, who cannot be touched), or solid again.
+  ghostly(on) {
+    if (on === !!this.ghosted) return;
+    this.ghosted = on;
+    if (on) {
+      this.solid = [];
+      const fade = m => {
+        const c = m.clone();
+        c.transparent = true;
+        c.opacity = 0.5;
+        c.depthWrite = false;
+        return c;
+      };
+      this.group.traverse(o => {
+        if (!o.isMesh) return;
+        this.solid.push([o, o.material]);
+        o.material = Array.isArray(o.material) ? o.material.map(fade) : fade(o.material);
+      });
+    } else {
+      for (const [o, m] of this.solid ?? []) o.material = m;
+      this.solid = [];
+    }
+  }
+
   // The modelled truck's paint is in its vertex colours, so a tint multiplies them (the wear and rust still show through).
   tintModel(r, g, b) {
     this.body.traverse(o => {
