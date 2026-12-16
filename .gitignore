@@ -1,0 +1,20 @@
+# Local tooling and private notes
+.claude/
+node_modules/
+.env
+.env.*
+*.log
+
+# Built or generated copies (rebuild with tools/single_file.py)
+Ashfall-Highway.html
+Ashfall-Highway.zip
+Final-Mile.html
+Final-Mile.zip
+trailer/
+tools/preview/
+
+# Sound audition page and the raw clip supplied by the author (licence unknown)
+sfx/
+sounds/siren-head-source.mp3
+tools/sfx_candidates.py
+tools/sfx_page.py

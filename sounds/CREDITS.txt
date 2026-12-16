@@ -1,0 +1,10 @@
+Sound credits
+=============
+Two sounds use free CC0 (public domain) recordings from OpenGameArt.org. No credit is required; listed to say thanks.
+The game cuts, trims and loops them (tools/make_sounds.py builds sounds/pack.js). Everything else is synthesised.
+
+Engine ........... "Engine sounds(2)" by pauliuw          https://opengameart.org/content/engine-sounds2
+Zombies .......... "Zomby sfx pack" by saturn91              https://opengameart.org/content/zomby-sfx-pack
+
+Siren Head's howl  "Siren Head - Sound Effect.mp3", supplied by the game's author (siren-head-source.mp3). Original source and licence unknown:
+                  check it is free to publish before sharing the game widely.

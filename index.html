@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Final Mile</title>
+  <meta name="claude:search" content="Final Mile is an original 3D disaster driving game played with a keyboard. Outrun earthquakes, lava, tsunamis, avalanches and tornadoes in an armoured truck, chased by a T-rex and a yeti, past zombies that throw things. Every run takes a different route.">
+  <link rel="icon" href="logo.webp">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Oswald:wght@400;600;700&family=Orbitron:wght@700;900&display=swap">
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }
+  </script>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="loading">Loading…</div>
+
+  <div id="hud" hidden>
+    <div class="top-left">
+      <div class="plate life">
+        <div class="glass life-glass"><span class="lcd label">LIFE</span><div id="hp-bar" class="segs" role="meter" aria-label="Hull"></div></div>
+      </div>
+      <button class="round small" data-action="pause" aria-label="Pause">
+        <svg viewBox="0 0 24 24" width="22" height="22"><rect x="6" y="5" width="4.2" height="14" rx="1" fill="#1c2024"/><rect x="13.8" y="5" width="4.2" height="14" rx="1" fill="#1c2024"/></svg>
+      </button>
+    </div>
+    <div class="directives">
+      <h4 id="hud-rank">DIRECTIVES</h4>
+      <ul id="hud-missions" class="mission-list"></ul>
+    </div>
+    <div class="top-right">
+      <div class="plate odometer">
+        <div class="glass"><b class="lcd" id="hud-dist">00000</b><span class="lcd unit">M</span><small id="hud-biome"></small></div>
+      </div>
+      <div class="plate coins">
+        <div class="glass"><b class="lcd amber" id="hud-coins">0</b><span class="coin" aria-hidden="true">$</span></div>
+      </div>
+    </div>
+    <div id="latch-hud" hidden>
+      <span class="lcd">ZOMBIE ON THE ROOF</span>
+      <small>Swerve left, right, left, right, quickly</small>
+      <div class="meter"><i id="latch-fill"></i></div>
+    </div>
+    <div class="control left">
+      <button class="round" data-action="jump" aria-label="Jump (Space)">
+        <svg viewBox="0 0 48 48" width="46" height="46"><path d="M24 4 L33 14 H27 V22 H21 V14 H15 Z" fill="#1c2024"/><path d="M8 38 V31 Q8 28 11 27 L15 25 Q17 24 20 24 H30 Q34 24 36 26 L39 27 Q41 28 41 31 V38 H36 V35 H13 V38 Z" fill="#1c2024"/><circle cx="14" cy="36" r="3.6" fill="#1c2024"/><circle cx="35" cy="36" r="3.6" fill="#1c2024"/></svg>
+      </button>
+      <div class="plate count"><div class="glass"><b class="lcd" id="hud-jumps">0</b></div></div>
+    </div>
+    <div class="control right">
+      <div class="plate count"><div class="glass"><b class="lcd" id="hud-ammo">0</b></div></div>
+      <button class="round" data-action="fire" aria-label="Fire (J)">
+        <svg viewBox="0 0 48 48" width="46" height="46"><circle cx="24" cy="24" r="12" fill="none" stroke="#1c2024" stroke-width="3.4"/><circle cx="24" cy="24" r="3.6" fill="#1c2024"/><path d="M24 4 V14 M24 34 V44 M4 24 H14 M34 24 H44" stroke="#1c2024" stroke-width="3.6" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+  </div>
+  <div id="pops" aria-hidden="true"></div>
+  <div id="toast" role="status"></div>
+  <div id="stage-card" aria-live="polite"><h2 id="stage-name"></h2><p id="stage-line"></p></div>
+
+  <section id="screen-title" class="screen side" hidden>
+    <div class="card">
+      <h1 class="logo"><img src="logo.webp" alt="Final Mile" width="1024" height="1024"></h1>
+      <p class="tag">The world is ending. Drive.</p>
+      <p class="stats">Best <b id="title-best">0</b> · Coins <b id="title-coins">0</b> · Rank <b id="title-rank">1</b></p>
+      <button class="primary" data-action="play">Drive</button>
+      <button data-action="garage">Garage</button>
+      <button data-action="missions">Missions</button>
+      <button data-action="versus">Versus</button>
+      <div class="row">
+        <button id="mute-button" data-action="mute">Sound: on (M)</button>
+        <button id="quality-button" data-action="quality">Graphics: high</button>
+      </div>
+      <button id="reset-button" class="danger" data-action="reset">Reset game</button>
+      <p class="keys">Steer <kbd>A</kbd><kbd>D</kbd> or <kbd>←</kbd><kbd>→</kbd><br>
+        Jump <kbd>Space</kbd> · Fire <kbd>J</kbd> or <kbd>↑</kbd> · Pause <kbd>P</kbd></p>
+    </div>
+  </section>
+
+  <div id="vs-hud" hidden>
+    <div class="vs-side vs-p1">
+      <b class="vs-name">PLAYER 1</b>
+      <div class="vs-bar"><i id="vs-hp-0"></i></div>
+      <small id="vs-info-0"></small>
+      <em id="vs-latch-0" hidden>ZOMBIE ON THE ROOF</em>
+    </div>
+    <div class="vs-mid"><b class="lcd" id="vs-dist">00000</b><span>M</span><small id="vs-place"></small></div>
+    <div class="vs-side vs-p2">
+      <b class="vs-name" id="vs-name-1">COMPUTER</b>
+      <div class="vs-bar"><i id="vs-hp-1"></i></div>
+      <small id="vs-info-1"></small>
+      <em id="vs-latch-1" hidden>ZOMBIE ON THE ROOF</em>
+    </div>
+  </div>
+  <div id="vs-count" aria-live="assertive"></div>
+
+  <section id="screen-versus" class="screen side" hidden>
+    <div class="card">
+      <h2>Versus</h2>
+      <p class="tag">Two trucks, one road, the same disasters. Whoever is still driving when the other is wrecked wins.</p>
+      <button class="primary" data-action="vs" data-arg="cpu">Race the computer</button>
+      <div class="row" id="vs-levels">
+        <button data-action="vslevel" data-arg="easy">Easy</button>
+        <button data-action="vslevel" data-arg="normal">Normal</button>
+        <button data-action="vslevel" data-arg="hard">Hard</button>
+      </div>
+      <button data-action="vs" data-arg="2p">Two players, one keyboard</button>
+      <p class="keys">Player 1 <kbd>A</kbd><kbd>D</kbd> steer · <kbd>W</kbd> jump · <kbd>S</kbd> fire<br>
+        Player 2 <kbd>←</kbd><kbd>→</kbd> steer · <kbd>↑</kbd> jump · <kbd>↓</kbd> fire<br>
+        Against the computer, the usual keys (Space jumps, <kbd>J</kbd> fires)</p>
+      <button data-action="title">Back</button>
+    </div>
+  </section>
+
+  <section id="screen-vsresult" class="screen" hidden>
+    <div class="card wide">
+      <h2 id="vsr-title">Player 1 wins</h2>
+      <p id="vsr-line" class="tag"></p>
+      <dl>
+        <dt id="vsr-n0">Player 1</dt><dd id="vsr-d0"></dd>
+        <dt id="vsr-n1">Computer</dt><dd id="vsr-d1"></dd>
+      </dl>
+      <div class="row">
+        <button class="primary" data-action="vsagain">Rematch</button>
+        <button data-action="versus">Versus menu</button>
+        <button data-action="title">Menu</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="screen-pause" class="screen" hidden>
+    <div class="card">
+      <h2>Paused</h2>
+      <button class="primary" data-action="resume">Resume</button>
+      <button data-action="restart">Restart run</button>
+      <button data-action="quit">End run</button>
+    </div>
+  </section>
+
+  <section id="screen-summary" class="screen" hidden>
+    <div class="card wide">
+      <h2>Wrecked</h2>
+      <p id="sum-cause" class="tag" hidden></p>
+      <p id="sum-new" class="banner" hidden>New best score!</p>
+      <p id="sum-rank" class="banner" hidden></p>
+      <dl>
+        <dt>Score</dt><dd id="sum-score"></dd>
+        <dt>Best</dt><dd id="sum-best"></dd>
+        <dt>Distance</dt><dd id="sum-dist"></dd>
+        <dt>Husks flattened</dt><dd id="sum-husks"></dd>
+        <dt>Coins this run</dt><dd id="sum-coins"></dd>
+        <dt>Coins banked</dt><dd id="sum-bank"></dd>
+      </dl>
+      <ul id="sum-missions" class="mission-list"></ul>
+      <div class="row">
+        <button class="primary" data-action="play">Drive again</button>
+        <button data-action="garage">Garage</button>
+        <button data-action="title">Menu</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="screen-garage" class="screen side" hidden>
+    <div class="card wide">
+      <h2>Garage</h2>
+      <p class="stats">Coins <b id="garage-coins">0</b></p>
+      <div id="garage-items"></div>
+      <div class="row">
+        <button class="primary" data-action="play">Drive</button>
+        <button data-action="title">Back</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="screen-missions" class="screen side" hidden>
+    <div class="card wide">
+      <h2>Missions · Rank <span id="missions-rank">1</span></h2>
+      <p class="tag">Finish all three to rank up and earn a bonus.</p>
+      <ul id="missions-list" class="mission-list"></ul>
+      <div class="row">
+        <button class="primary" data-action="play">Drive</button>
+        <button data-action="title">Back</button>
+      </div>
+    </div>
+  </section>
+
+  <script type="module" src="js/main.js"></script>
+  <script>
+    setTimeout(function () {
+      var el = document.getElementById('loading');
+      if (el) el.textContent = 'The game could not start. Check your internet connection, run it with play.bat, then reload.';
+    }, 25000);
+  </script>
+</body>
+</html>
