@@ -292,6 +292,6 @@ body.versus #hud { display: none; }
 @media (max-width: 760px) { .vs-side small { display: none; } .vs-mid b { font-size: 20px; } }
 
 /* The title screen shows the logo in place of lettering. */
-h1.logo { margin: -10px auto -6px; text-shadow: none; line-height: 0; }
-h1.logo img { display: block; width: min(100%, 300px); height: auto; margin: 0 auto; filter: drop-shadow(0 0 18px rgba(255, 110, 30, 0.35)); }
-@media (max-height: 640px) { h1.logo img { width: 200px; } }
+h1.logo { margin: -4px -8px 2px; text-shadow: none; line-height: 0; }
+h1.logo img { display: block; width: 100%; max-width: 340px; height: auto; margin: 0 auto; filter: drop-shadow(0 4px 14px rgba(0, 0, 0, 0.7)); }
+@media (max-height: 640px) { h1.logo img { max-width: 230px; } }

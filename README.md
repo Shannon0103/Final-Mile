@@ -1,4 +1,4 @@
-<p align="center"><img src="logo.webp" alt="Final Mile" width="320"></p>
+<p align="center"><img src="banner.webp" alt="Final Mile" width="420"></p>
 
 # Final Mile
 
